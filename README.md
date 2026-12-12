@@ -1,17 +1,17 @@
 # Projeto Terraform
 
-Projeto pessoal de estudo de AWS multiaccount, EKS e GitOps. Esta documentação descreve o código observado em 13/09/2026; presença de recursos no Terraform não comprova implantação na AWS.
+Projeto pessoal de estudo de AWS multiaccount, EKS e GitOps. A revisão geral do código é de 13/09/2026, com atualização de SSO e permission sets em 20/09/2026; presença de recursos no Terraform não comprova implantação na AWS.
 
 ## Responsabilidades e navegação
 
 | Componente | Responsabilidade | Documentação |
 | --- | --- | --- |
-| `bootstrap/main.tf` | Preparação inicial da management: estado, GitHub OIDC, Organizations, OUs, Audit e Log Archive. É o fluxo escolhido. | [Bootstrap](bootstrap/README.md) |
-| `management-security/` | Landing zone Control Tower 4.0 e publicação do blueprint AFC na própria management. | [Governança e Account Factory](management-security/README.md) |
-| Console do Account Factory | Criação das contas de workloads com OU e blueprint selecionados. | [Uso no console](management-security/README.md#uso-no-console) |
+| `bootstrap/main.tf` | Preparação inicial da management: estado, GitHub OIDC, Organizations, OUs, Audit e Log Archive. É o fluxo escolhido. | [Bootstrap](https://github.com/igor-platform-lab/terraform-management/blob/main/bootstrap/README.md) |
+| `management-security/` | Landing zone Control Tower 4.0, blueprint AFC e permission sets/assignments do IAM Identity Center. | [Governança e Account Factory](https://github.com/igor-platform-lab/terraform-management/blob/main/management-security/README.md) |
+| Console do Account Factory | Criação das contas de workloads com OU e blueprint selecionados. | [Uso no console](https://github.com/igor-platform-lab/terraform-management/blob/main/management-security/README.md#uso-no-console) |
 | `live/` | Rede e ALB nas contas de workloads; backend separado por ambiente. | [Workloads](live/README.md) |
-| `modules/` | Componentes reutilizáveis, incluindo os módulos EKS ainda sem caller. | [Contratos](#contratos-dos-módulos) |
-| `management-security/account-bootstrap/` | Alternativa preservada, com estado próprio; não participa do fluxo escolhido. | [Alternativa](management-security/account-bootstrap/README.md) |
+| `terraform-modules` | Origem Git dos módulos reutilizáveis, incluindo os módulos EKS ainda sem caller. | [Repositório](https://github.com/igor-platform-lab/terraform-modules) · [Contratos](#contratos-dos-módulos) |
+| `management-security/account-bootstrap/` | Alternativa preservada, com estado próprio; não participa do fluxo escolhido. | [Alternativa](https://github.com/igor-platform-lab/terraform-management/blob/main/management-security/account-bootstrap/README.md) |
 
 O módulo `account_baseline` configura uma conta existente via Terraform. O blueprint `account-baseline.yaml` implementa os recursos equivalentes via CloudFormation, que é o formato consumido pelo Account Factory Customization (AFC). O console não executa o módulo Terraform. SCPs são políticas do Organizations associadas às OUs, separadas do template.
 
@@ -36,7 +36,13 @@ O NAT Gateway regional fornece um único ID para as route tables privadas e expa
 
 O root ativo deixa de instanciar os Interface Endpoints do ECR. O tráfego externo geral de workloads privados, inclusive o acesso do Argo CD ao GitHub, usa a rota default para o NAT Gateway. O tráfego destinado ao S3 usa a rota mais específica, baseada na prefix list do Gateway Endpoint, e evita o processamento pelo NAT. Security groups e network ACLs continuam responsáveis por autorizar o tráfego; a existência da rota não substitui essas permissões.
 
-O estado do root `live` passa a usar um backend S3 parcial, declarado em `live/00_backend.tf` e completado pelos arquivos `environments/dev/backend.hcl` e `environments/prod/backend.hcl`. Um workflow do GitHub Actions executa `plan` em pull requests e `apply` em pushes para `develop` e `main`, selecionando os GitHub Environments `dev` e `prod` conforme a branch.
+O estado do root `live` passa a usar um backend S3 parcial, declarado em `live/00_backend.tf` e completado pelos arquivos `environments/dev/backend.hcl` e `environments/prod/backend.hcl`. O workflow reutilizável do GitHub Actions recebe diretório e environment do caller, gera `plan` em PRs para `dev` ou `main` e tenta aplicar o arquivo salvo quando esses PRs são mergeados. Veja o [guia visual](docs/terraform-plan-guia.md) e os [limites identificados na revisão QA](docs/terraform-workflow-qa.md).
+
+### SSO e acesso humano
+
+O usuário informou que já possui SSO pelo IAM Identity Center, na instância `arn:aws:sso:::instance/ssoins-66846c4ac9b86c19`. Na revisão de 20/09/2026, a management declarava permission sets, policies e atribuições pelo módulo [`permission_set`](#permission_set). Essa confirmação de SSO não comprova aplicação do novo módulo nem integração com Entra ID por SAML/SCIM.
+
+A chamada daquela revisão solicitava `AdministratorAccess` para um usuário em uma conta, com sessão de duas horas. O nome era `administratorPermissionSet`; o root passou em validação local com AWS provider 6.64.0, sem plan/apply. Veja [estado e limitações](https://github.com/igor-platform-lab/terraform-management/blob/main/management-security/README.md#sso-e-permission-sets).
 
 ## Diagrama das responsabilidades atuais
 
@@ -46,6 +52,7 @@ flowchart TD
     B --> S[Bucket de estado e GitHub OIDC da management]
     O --> M[management-security: landing zone 4.0]
     S --> M
+    M --> I[Permission set e atribuições na instância SSO existente]
     M --> P[Produto Service Catalog e template CloudFormation]
     P --> F[Console do Account Factory: selecionar OU e blueprint]
     F --> C[Conta de workload: bucket, OIDC e role]
@@ -72,25 +79,12 @@ O módulo `endpoint_gateway` integra a arquitetura ativa por meio do caller do S
 ├── .github/
 │   └── workflows/
 │       └── terraform.yaml
-├── bootstrap/                 # main.tf, variables.tf e README.md
-├── management-security/
-│   ├── account-bootstrap/
-│   ├── 20_account_factory.tf
-│   ├── 10_controltower.tf
-│   ├── README.md
-│   └── templates/
-│       └── account-baseline.yaml
 ├── landing-zone.json
 ├── environments/
 │   ├── dev/
 │   │   ├── account-bootstrap.tfvars.example
 │   │   ├── backend.hcl
 │   │   └── dev.tfvars
-│   ├── management-security/
-│   │   ├── account-bootstrap.tfvars.example
-│   │   ├── backend.hcl
-│   │   ├── management-security.tfvars  # configuração local ignorada pelo Git
-│   │   └── blueprints.tfvars.example
 │   └── prod/
 │       ├── account-bootstrap.tfvars.example
 │       ├── backend.hcl
@@ -100,7 +94,7 @@ O módulo `endpoint_gateway` integra a arquitetura ativa por meio do caller do S
 │   ├── 00_providers.tf / 00_variables.tf / 00_data.tf / 00_output.tf
 │   ├── 01_*.tf / 02_*.tf / 03_endpoint_gateway.tf / 04_alb.tf / 05_s3.tf
 │   └── README.md
-└── modules/
+└── modules/                   # Cópias locais mantidas como referência
     ├── account_baseline/
     ├── eks_access/
     ├── eks_cluster/
@@ -109,6 +103,7 @@ O módulo `endpoint_gateway` integra a arquitetura ativa por meio do caller do S
     ├── load_balancer/
     ├── load_balancer_listener/
     ├── nat_gateway/
+    ├── permission_set/
     ├── s3/
     ├── security_group/
     ├── security_group_egress_rule/
@@ -124,7 +119,7 @@ O root `live/` instala os módulos do [repositório terraform-modules](https://g
 
 ## Execução
 
-Cada root tem seu próprio estado e execução. O bootstrap inicial segue [bootstrap/README.md](bootstrap/README.md). A landing zone e o blueprint seguem [management-security/README.md](management-security/README.md). O exemplo abaixo opera somente `live/`, com backend e variáveis reais já configurados; consulte suas limitações antes de aplicar.
+Cada root tem seu próprio estado e execução. O bootstrap inicial segue [bootstrap/README.md](https://github.com/igor-platform-lab/terraform-management/blob/main/bootstrap/README.md). A landing zone, o blueprint e os permission sets seguem [management-security/README.md](https://github.com/igor-platform-lab/terraform-management/blob/main/management-security/README.md). O exemplo abaixo opera somente `live/`, com backend e variáveis reais já configurados; consulte suas limitações antes de aplicar.
 
 ```bash
 cd live
@@ -151,20 +146,22 @@ Os dois backends ainda usam `meu-bucket-tfstate` como placeholder. Substitua-o p
 
 ## Automação no GitHub Actions
 
-O workflow [`.github/workflows/terraform.yaml`](.github/workflows/terraform.yaml) trabalha a partir de `live/` e usa autenticação AWS via OIDC:
+O [workflow reutilizável](.github/workflows/terraform.yaml) recebe `working_dir`, `environment` e `region`. O caller define eventos, filtros de paths e o mapeamento entre branch e GitHub Environment; o YAML não está limitado a `live/`. Plan e apply autenticam na AWS por OIDC.
 
-| Evento | Branch de destino | GitHub Environment | Ação Terraform |
-| --- | --- | --- | --- |
-| Pull request | `develop` | `dev` | `init`, `fmt -check`, `validate` e `plan` |
-| Pull request | `main` | `prod` | `init`, `fmt -check`, `validate` e `plan` |
-| Push | `develop` | `dev` | `init`, `validate` e `apply tfplan` (plano ausente no job) |
-| Push | `main` | `prod` | `init`, `validate` e `apply tfplan` (plano ausente no job) |
+| Evento recebido do caller | Condição | Comportamento |
+| --- | --- | --- |
+| `push` | Qualquer branch permitida pelo caller | `init -backend=false`, `fmt -check` e `validate`; validate roda mesmo se fmt falhar. |
+| `pull_request` | PR aberto com destino `dev` ou `main` | `init`, `plan -out=plan`, comentário no PR e upload do arquivo. |
+| `pull_request: closed` | Merge confirmado para `dev` ou `main` | `init`, seleção da run/artifact, download e `apply plan`. |
 
-Cada GitHub Environment precisa definir `AWS_ROLE_ARN`, `BACKEND_CONFIG` e `TFVARS_FILE`. Como o diretório de trabalho do job é `live`, os caminhos esperados são, por exemplo, `../environments/dev/backend.hcl` e `../environments/dev/dev.tfvars`.
+Cada GitHub Environment precisa definir `AWS_ROLE_ARN`, `BACKEND_CONFIG` e `TFVARS_CONFIG`. Os caminhos usados pelos comandos Terraform são relativos a `working_dir`; para `live`, exemplos são `../environments/dev/backend.hcl` e `../environments/dev/dev.tfvars`. O caller deve permitir as permissões do chamado, incluindo `actions: read` para o download entre runs.
 
-O provider tem `aws_profile` opcional (`null` por padrão), mas os arquivos locais selecionam profiles nomeados. No runner autenticado por OIDC, o valor efetivo precisa permitir o uso dessas credenciais. O backend autentica separadamente do provider; no exemplo local, `AWS_PROFILE` atende ao backend.
+O provider tem `aws_profile` opcional (`null` por padrão), mas os arquivos locais selecionam profiles nomeados. No runner autenticado por OIDC, o valor efetivo precisa permitir o uso dessas credenciais. O backend autentica separadamente do provider; no exemplo local, `AWS_PROFILE` atende ao backend. Subjects OIDC de branch e de GitHub Environment são contratos diferentes: a trust policy da role precisa corresponder ao token usado pelo job.
 
-O job de apply usa `tfplan` sem gerá-lo nem baixá-lo. O plan do PR também não usa `-out` nem publica artefato. Portanto, o workflow atual não entrega um apply funcional. Ele executa apenas `live/`; não executa bootstrap nem management. A role `TerraformManagement` do bootstrap permite subject de branch, enquanto os jobs atuais usam subjects de GitHub Environment; são contratos diferentes.
+O arquivo salvo é identificado por ambiente, hash do diretório, PR e SHA do commit. A seleção procura a candidata mais recente do mesmo workflow/PR/commit e exige sucesso, sem voltar para uma candidata antiga. A identificação de tentativa por timestamps e a concorrência entre rerun e apply ainda têm pendências; a aplicação real no Actions/AWS não foi confirmada.
+
+- [Guia ilustrado: Identificar e Localizar Plan](docs/terraform-plan-guia.md) — três diagramas, código explicado e exemplos de push/rerun/merge.
+- [Avaliação QA do workflow](docs/terraform-workflow-qa.md) — achados, evidências e casos de integração pendentes.
 
 ## Contratos dos módulos
 
@@ -897,7 +894,7 @@ Preparar uma conta AWS existente com bucket de estado Terraform, provider OIDC d
 
 #### Intended use
 
-Chamado pela alternativa preservada [`management-security/account-bootstrap/`](management-security/account-bootstrap/README.md), fora do fluxo escolhido. O bootstrap inicial escolhido implementa seus recursos diretamente em `bootstrap/main.tf`. Nas contas de workloads, o template CloudFormation do Account Factory fornece os recursos equivalentes.
+Chamado pela alternativa preservada [`management-security/account-bootstrap/`](https://github.com/igor-platform-lab/terraform-management/blob/main/management-security/account-bootstrap/README.md), fora do fluxo escolhido. O bootstrap inicial escolhido implementa seus recursos diretamente em `bootstrap/main.tf`. Nas contas de workloads, o template CloudFormation do Account Factory fornece os recursos equivalentes.
 
 #### Resources and behavior
 
@@ -949,6 +946,84 @@ module "account_baseline" {
 #### Limitations
 
 Não cria contas, SCPs, Control Tower, usuários, integração Entra/Identity Center ou workloads. Não adota recursos existentes automaticamente nem migra o bootstrap anterior. Não cria policies customizadas, chave KMS ou retenção de versões do bucket. Subjects precisam corresponder ao token real do GitHub; restrições de branches para jobs com environment são configuradas no GitHub. Os exemplos de execução por ambiente usam `AdministratorAccess` explicitamente, reproduzindo o bootstrap original com permissões amplas.
+
+### `permission_set`
+
+Path: [`modules/permission_set`](https://github.com/igor-platform-lab/terraform-modules/tree/55c042f2753c907bf01cda102eea8a33756d2a39/modules/permission_set)
+
+#### Purpose
+
+Declarar um permission set no IAM Identity Center existente, associar suas permissões e atribuí-lo a várias contas e identidades.
+
+#### Intended use
+
+Chamado por [`management-security/30_permission_set.tf`](management-security/30_permission_set.tf). Cada chamada cria um permission set, compartilhado por todas as combinações de contas e usuários/grupos recebidos. Não é instanciado em `live/`.
+
+#### Resources and behavior
+
+- `aws_ssoadmin_permission_set.permission_set`: nome recebido do caller e sessão fixa de duas horas (`PT2H`).
+- `aws_ssoadmin_permission_set_inline_policy.inline_policy`: uma policy JSON quando `inline_policy` não é `null`; pode conter vários statements.
+- `aws_ssoadmin_managed_policy_attachment.managed_policy`: uma associação por ARN de policy gerenciada pela AWS; `toset` elimina duplicatas.
+- `aws_ssoadmin_account_assignment.assignement`: uma atribuição por combinação conta × identidade, calculada com `setproduct`; dois accounts e três principals resultam em seis atribuições.
+- As chaves das atribuições são `<account_id>-<chave_do_principal>`. A chave do mapa identifica o recurso Terraform; o campo `id` identifica o usuário/grupo no Identity Center.
+- Managed policies e inline policy podem ser usadas juntas. A validação exige lista de ARNs não vazia ou inline diferente de `null`.
+
+#### Inputs
+
+| Nome | Tipo | Obrigatório | Finalidade |
+| --- | --- | --- | --- |
+| `name` | `string` | sim | Nome do permission set; deve respeitar as regras da AWS. |
+| `inline_policy` | `string` | não | JSON da policy inline; padrão `null`. |
+| `managed_policy_arn` | `list(string)` | não | ARNs de policies gerenciadas pela AWS; padrão `[]`. O nome do input permanece no singular. |
+| `account_ids` | `set(string)` | sim | IDs das contas que recebem o acesso. |
+| `principals` | `map(object({ type = string, id = string }))` | sim | Identidades existentes: tipo `USER` ou `GROUP` e ID no Identity Center. |
+
+#### Outputs
+
+Não possui outputs, inclusive do ARN do permission set ou da role provisionada nas contas.
+
+#### Dependencies and assumptions
+
+- Instância fixa no código: `arn:aws:sso:::instance/ssoins-66846c4ac9b86c19`; não há input `instance_arn` nem descoberta por data source.
+- Herda o provider do caller; a região deve ser a da instância do Identity Center. O root atual exige AWS provider `~> 6.0`.
+- A validação de `managed_policy_arn` referencia `inline_policy`, exigindo Terraform >= 1.9; o módulo ainda não declara `required_version` ou `required_providers` próprios.
+- Contas, usuários e grupos precisam existir. Um ID do Entra não substitui o ID do Identity Store.
+- Policies e assignments referenciam o permission set, mas não há dependência explícita entre attachments e assignments. O grafo permite execução paralela; a ordenação de remoção/reprovisionamento precisa ser considerada. Veja a [orientação do provider sobre managed policy attachments](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/ssoadmin_account_assignment).
+
+#### Example
+
+Exemplo de contrato a partir de `management-security/`, com placeholders para identidades existentes. O exemplo usa permissões de leitura; o caller atual usa `administratorPermissionSet` com `AdministratorAccess`:
+
+```hcl
+module "permission_set_leitura" {
+  source = "git::https://github.com/igor-platform-lab/terraform-modules.git//modules/permission_set?ref=55c042f2753c907bf01cda102eea8a33756d2a39"
+  name   = "Leitura"
+
+  managed_policy_arn = ["arn:aws:iam::aws:policy/ReadOnlyAccess"]
+  account_ids        = ["<ACCOUNT_ID_DEV>", "<ACCOUNT_ID_PROD>"]
+
+  principals = {
+    desenvolvedores = {
+      type = "GROUP"
+      id   = "<IDENTITY_CENTER_GROUP_ID>"
+    }
+    operador = {
+      type = "USER"
+      id   = "<IDENTITY_CENTER_USER_ID>"
+    }
+  }
+}
+```
+
+Para usar somente inline, omita `managed_policy_arn` e forneça `inline_policy = file("${path.module}/policies/leitura.json")`, com arquivo JSON existente no projeto consumidor.
+
+#### Limitations
+
+Não cria a instância SSO, contas, usuários, grupos ou integração Entra/SAML/SCIM. Não associa customer managed policies por nome/path, não configura permission boundary nem acesso Kubernetes. Não permite escolher um subconjunto de contas por identidade na mesma chamada: todas recebem todas as contas informadas. Não valida tipos de principal, contas vazias, ARNs vazios ou conteúdo semântico da inline na validação customizada.
+
+O caller atual usa `administratorPermissionSet`, após correção do nome pelo usuário. A AWS exige nome de 1 a 32 caracteres no padrão `[\w+=,.@-]+`. Referência: [CreatePermissionSet](https://docs.aws.amazon.com/singlesignon/latest/APIReference/API_CreatePermissionSet.html).
+
+O módulo está disponível no repositório compartilhado. O exemplo usa uma revisão Git fixa. A aplicação deste módulo na AWS não foi verificada nesta revisão.
 
 ## Root ativo
 
