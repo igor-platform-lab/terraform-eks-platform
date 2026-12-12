@@ -113,11 +113,9 @@ O módulo `endpoint_gateway` integra a arquitetura ativa por meio do caller do S
     └── vpc/
 ```
 
-Os roots `bootstrap/` e `management-security/`, junto dos ambientes da management, ficam no [repositório terraform-management](https://github.com/igor-platform-lab/terraform-management).
+## Origem dos módulos
 
-## Consumo de módulos
-
-O root `live/` usa [terraform-modules](https://github.com/igor-platform-lab/terraform-modules) como origem e fixa a revisão `55c042f2753c907bf01cda102eea8a33756d2a39` em `ref`. A parte `//modules/<nome>` seleciona a subpasta. Execute `terraform init` após alterar a origem. Se o repositório for privado, configure credenciais Git com acesso de leitura na máquina e no runner. A autenticação AWS do Terraform atende ao provider e ao backend. [Origens Git no Terraform](https://developer.hashicorp.com/terraform/language/block/module#github-repository)
+O root `live/` instala os módulos do [repositório terraform-modules](https://github.com/igor-platform-lab/terraform-modules) na revisão `55c042f2753c907bf01cda102eea8a33756d2a39`. O Git precisa de acesso de leitura para que `terraform init` instale os módulos. Os endereços dos módulos e recursos no state continuam os mesmos.
 
 ## Execução
 
